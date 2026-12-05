@@ -59,6 +59,7 @@ import com.velocitypowered.api.util.ModInfo;
 import com.velocitypowered.api.util.ServerLink;
 import com.velocitypowered.proxy.VelocityServer;
 import com.velocitypowered.proxy.adventure.VelocityBossBarImplementation;
+import com.velocitypowered.proxy.config.VelocityConfiguration;
 import com.velocitypowered.proxy.connection.MinecraftConnection;
 import com.velocitypowered.proxy.connection.MinecraftConnectionAssociation;
 import com.velocitypowered.proxy.connection.backend.VelocityServerConnection;
@@ -71,6 +72,7 @@ import com.velocitypowered.proxy.connection.util.ConnectionRequestResults.Impl;
 import com.velocitypowered.proxy.connection.util.SeamlessSwitchAbortedException;
 import com.velocitypowered.proxy.connection.util.SeamlessSwitchFingerprint;
 import com.velocitypowered.proxy.connection.util.SeamlessWorldTracker;
+import com.velocitypowered.proxy.connection.util.TrustedTransferCookie;
 import com.velocitypowered.proxy.connection.util.VelocityInboundConnection;
 import com.velocitypowered.proxy.network.Connections;
 import com.velocitypowered.proxy.protocol.StateRegistry;
@@ -112,6 +114,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.Collection;
 import java.util.Collections;
@@ -1245,10 +1248,27 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
         if (resultedAddress == null) {
           resultedAddress = address;
         }
+        final byte[] trustedTransferCookie = createTrustedTransferCookie();
+        if (trustedTransferCookie != null) {
+          connection.delayedWrite(
+              new ClientboundStoreCookiePacket(TrustedTransferCookie.KEY, trustedTransferCookie));
+        }
         connection.write(new TransferPacket(
                 resultedAddress.getHostName(), resultedAddress.getPort()));
       }
     });
+  }
+
+  private byte @Nullable [] createTrustedTransferCookie() {
+    final VelocityConfiguration configuration = server.getConfiguration();
+    final InetAddress address = getRemoteAddress().getAddress();
+    if (!configuration.isTrustedTransfers() || !onlineMode || address == null) {
+      return null;
+    }
+    final long expiresAt = System.currentTimeMillis()
+        + TimeUnit.SECONDS.toMillis(configuration.getTrustedTransferLifetime());
+    return TrustedTransferCookie.encode(configuration.getForwardingSecret(), expiresAt, address,
+        profile);
   }
 
   @Override

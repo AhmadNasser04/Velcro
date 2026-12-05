@@ -52,6 +52,7 @@ import com.velocitypowered.proxy.connection.player.resourcepack.VelocityResource
 import com.velocitypowered.proxy.connection.util.NetworkEntityIds;
 import com.velocitypowered.proxy.connection.util.SeamlessSwitchFingerprintCache;
 import com.velocitypowered.proxy.connection.util.ServerListPingHandler;
+import com.velocitypowered.proxy.connection.util.TrustedTransferNonces;
 import com.velocitypowered.proxy.console.VelocityConsole;
 import com.velocitypowered.proxy.crypto.EncryptionUtils;
 import com.velocitypowered.proxy.event.VelocityEventManager;
@@ -179,6 +180,7 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
   private final ServerListPingHandler serverListPingHandler;
   private final SeamlessSwitchFingerprintCache seamlessSwitchFingerprintCache = new SeamlessSwitchFingerprintCache();
   private final NetworkEntityIds networkEntityIds;
+  private final TrustedTransferNonces trustedTransferNonces = new TrustedTransferNonces();
 
   VelocityServer(final ProxyOptions options) {
     pluginManager = new VelocityPluginManager(this);
@@ -481,6 +483,10 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
 
   public NetworkEntityIds getNetworkEntityIds() {
     return networkEntityIds;
+  }
+
+  public TrustedTransferNonces getTrustedTransferNonces() {
+    return trustedTransferNonces;
   }
 
   public boolean isShutdown() {

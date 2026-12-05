@@ -27,19 +27,23 @@ import com.google.common.base.Preconditions;
 import com.google.common.primitives.Longs;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent.PreLoginComponentResult;
+import com.velocitypowered.api.network.HandshakeIntent;
 import com.velocitypowered.api.network.ProtocolVersion;
 import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.util.GameProfile;
 import com.velocitypowered.proxy.VelocityServer;
 import com.velocitypowered.proxy.connection.MinecraftConnection;
 import com.velocitypowered.proxy.connection.MinecraftSessionHandler;
+import com.velocitypowered.proxy.connection.util.TrustedTransferCookie;
 import com.velocitypowered.proxy.crypto.IdentifiedKeyImpl;
 import com.velocitypowered.proxy.protocol.StateRegistry;
 import com.velocitypowered.proxy.protocol.netty.MinecraftDecoder;
+import com.velocitypowered.proxy.protocol.packet.ClientboundCookieRequestPacket;
 import com.velocitypowered.proxy.protocol.packet.EncryptionRequestPacket;
 import com.velocitypowered.proxy.protocol.packet.EncryptionResponsePacket;
 import com.velocitypowered.proxy.protocol.packet.LoginPluginResponsePacket;
 import com.velocitypowered.proxy.protocol.packet.ServerLoginPacket;
+import com.velocitypowered.proxy.protocol.packet.ServerboundCookieResponsePacket;
 import com.velocitypowered.proxy.util.VelocityProperties;
 import io.netty.buffer.ByteBuf;
 import java.net.InetSocketAddress;
@@ -58,6 +62,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
  * Handles authenticating the player to Mojang's servers.
@@ -76,6 +81,7 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
   private final LoginInboundConnection inbound;
   private @MonotonicNonNull ServerLoginPacket login;
   private byte[] verify = EMPTY_BYTE_ARRAY;
+  private @Nullable GameProfile transferProfile;
   private LoginState currentState = LoginState.LOGIN_PACKET_EXPECTED;
   private final boolean forceKeyAuthentication;
 
@@ -145,11 +151,12 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
         mcConnection.eventLoop().execute(() -> {
           if (!result.isForceOfflineMode()
               && (server.getConfiguration().isOnlineMode() || result.isOnlineModeAllowed())) {
-            // Request encryption.
-            EncryptionRequestPacket request = generateEncryptionRequest();
-            this.verify = Arrays.copyOf(request.getVerifyToken(), 4);
-            mcConnection.write(request);
-            this.currentState = LoginState.ENCRYPTION_REQUEST_SENT;
+            if (acceptsTrustedTransfer()) {
+              mcConnection.write(new ClientboundCookieRequestPacket(TrustedTransferCookie.KEY));
+              this.currentState = LoginState.TRANSFER_COOKIE_REQUESTED;
+            } else {
+              requestEncryption(true);
+            }
           } else {
             mcConnection.setActiveSessionHandler(StateRegistry.LOGIN,
                 new AuthSessionHandler(server, inbound,
@@ -168,6 +175,20 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
   @Override
   public boolean handle(LoginPluginResponsePacket packet) {
     this.inbound.handleLoginPluginResponse(packet);
+    return true;
+  }
+
+  @Override
+  public boolean handle(ServerboundCookieResponsePacket packet) {
+    if (!TrustedTransferCookie.KEY.equals(packet.getKey())) {
+      return false;
+    }
+    if (!assertState(LoginState.TRANSFER_COOKIE_REQUESTED)) {
+      return true;
+    }
+
+    this.transferProfile = verifyTransferCookie(packet.getPayload());
+    requestEncryption(this.transferProfile == null);
     return true;
   }
 
@@ -204,6 +225,14 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
       // Go ahead and enable encryption. Once the client sends EncryptionResponse, encryption
       // is enabled.
       mcConnection.enableEncryption(decryptedSharedSecret);
+
+      final GameProfile transferProfile = this.transferProfile;
+      if (transferProfile != null) {
+        logger.info("{} logged in through a trusted transfer", transferProfile.getName());
+        mcConnection.setActiveSessionHandler(StateRegistry.LOGIN,
+            new AuthSessionHandler(server, inbound, transferProfile, true, null));
+        return true;
+      }
 
       String serverId = generateServerId(decryptedSharedSecret, serverKeyPair.getPublic());
       String playerIp = ((InetSocketAddress) mcConnection.getRemoteAddress()).getHostString();
@@ -271,6 +300,44 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
     return true;
   }
 
+  private boolean acceptsTrustedTransfer() {
+    return server.getConfiguration().isTrustedTransfers()
+        && inbound.getHandshakeIntent() == HandshakeIntent.TRANSFER
+        && mcConnection.getProtocolVersion().noLessThan(ProtocolVersion.MINECRAFT_1_20_5);
+  }
+
+  private @Nullable GameProfile verifyTransferCookie(byte @Nullable [] cookie) {
+    final String username = login.getUsername();
+    if (cookie == null || cookie.length == 0) {
+      logger.debug("{} sent no trusted transfer cookie", username);
+      return null;
+    }
+
+    final long now = System.currentTimeMillis();
+    final TrustedTransferCookie.Result result = TrustedTransferCookie.verify(
+        server.getConfiguration().getForwardingSecret(), cookie, now, username,
+        login.getHolderUuid(), ((InetSocketAddress) mcConnection.getRemoteAddress()).getAddress());
+    if (result instanceof TrustedTransferCookie.Rejected(String reason)) {
+      logger.debug("Rejected the trusted transfer cookie of {}: {}", username, reason);
+      return null;
+    }
+
+    final TrustedTransferCookie.Accepted accepted = (TrustedTransferCookie.Accepted) result;
+    if (!server.getTrustedTransferNonces().claim(accepted.nonce(), accepted.expiresAt(), now)) {
+      logger.debug("Rejected the trusted transfer cookie of {}: replayed", username);
+      return null;
+    }
+    return accepted.profile();
+  }
+
+  private void requestEncryption(boolean authenticate) {
+    EncryptionRequestPacket request = generateEncryptionRequest();
+    request.setShouldAuthenticate(authenticate);
+    this.verify = Arrays.copyOf(request.getVerifyToken(), 4);
+    mcConnection.write(request);
+    this.currentState = LoginState.ENCRYPTION_REQUEST_SENT;
+  }
+
   private EncryptionRequestPacket generateEncryptionRequest() {
     byte[] verify = new byte[4];
     SECURE_RANDOM.nextBytes(verify);
@@ -291,7 +358,7 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
     this.inbound.cleanup();
   }
 
-  private void assertState(LoginState expectedState) {
+  private boolean assertState(LoginState expectedState) {
     if (this.currentState != expectedState) {
       if (MinecraftDecoder.DEBUG) {
         logger.error("{} Received an unexpected packet requiring state {}, but we are in {}",
@@ -299,12 +366,15 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
             expectedState, this.currentState);
       }
       mcConnection.close(true);
+      return false;
     }
+    return true;
   }
 
   private enum LoginState {
     LOGIN_PACKET_EXPECTED,
     LOGIN_PACKET_RECEIVED,
+    TRANSFER_COOKIE_REQUESTED,
     ENCRYPTION_REQUEST_SENT,
     ENCRYPTION_RESPONSE_RECEIVED
   }

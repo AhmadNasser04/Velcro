@@ -170,6 +170,17 @@ enable-reuse-port = false
 # network-wide, so every backend must set enforce-secure-profile=false.
 seamless-server-switches = false
 
+# Whether proxies of this network vouch for the players they transfer to each other (1.20.5+).
+# A proxy that transfers a player gives the client a signed cookie, and a proxy that receives a
+# transfer login with a valid cookie accepts it without asking Mojang again, so a client whose
+# session expired while it stayed online is not dropped. Every proxy involved needs this enabled,
+# the same forwarding secret and a synchronized clock, and the receiving proxy needs
+# accepts-transfers. A missing or invalid cookie falls back to the normal login.
+trusted-transfers = false
+
+# How long (in seconds) a transferred player has to log in to the next proxy with their cookie.
+trusted-transfer-lifetime = 30
+
 # How fast (in milliseconds) are clients allowed to send commands after the last command
 # By default this is 50ms (20 commands per second)
 command-rate-limit = 50

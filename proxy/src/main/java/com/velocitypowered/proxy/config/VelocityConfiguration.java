@@ -238,6 +238,17 @@ public class VelocityConfiguration implements ProxyConfig {
       valid = false;
     }
 
+    if (advanced.trustedTransfers) {
+      if (forwardingSecret == null || forwardingSecret.length == 0) {
+        logger.error("'trusted-transfers' needs a forwarding secret to sign transfers with.");
+        valid = false;
+      }
+      if (advanced.trustedTransferLifetime < 1) {
+        logger.error("Invalid trusted transfer lifetime {}s", advanced.trustedTransferLifetime);
+        valid = false;
+      }
+    }
+
     if (advanced.commandRateLimit < 0) {
       logger.error("Invalid command rate limit {}", advanced.commandRateLimit);
       valid = false;
@@ -455,6 +466,14 @@ public class VelocityConfiguration implements ProxyConfig {
 
   public boolean isSeamlessServerSwitches() {
     return advanced.isSeamlessServerSwitches();
+  }
+
+  public boolean isTrustedTransfers() {
+    return advanced.isTrustedTransfers();
+  }
+
+  public int getTrustedTransferLifetime() {
+    return advanced.getTrustedTransferLifetime();
   }
 
   public PacketLimiterConfig getPacketLimiterConfig() {
@@ -786,6 +805,10 @@ public class VelocityConfiguration implements ProxyConfig {
     @Expose
     private boolean seamlessServerSwitches = false;
     @Expose
+    private boolean trustedTransfers = false;
+    @Expose
+    private int trustedTransferLifetime = 30;
+    @Expose
     private int commandRateLimit = 50;
     @Expose
     private boolean forwardCommandsIfRateLimited = true;
@@ -822,6 +845,8 @@ public class VelocityConfiguration implements ProxyConfig {
         this.acceptTransfers = config.getOrElse("accepts-transfers", false);
         this.enableReusePort = config.getOrElse("enable-reuse-port", false);
         this.seamlessServerSwitches = config.getOrElse("seamless-server-switches", false);
+        this.trustedTransfers = config.getOrElse("trusted-transfers", false);
+        this.trustedTransferLifetime = config.getIntOrElse("trusted-transfer-lifetime", 30);
         this.commandRateLimit = config.getIntOrElse("command-rate-limit", 25);
         this.forwardCommandsIfRateLimited = config.getOrElse("forward-commands-if-rate-limited", true);
         this.kickAfterRateLimitedCommands = config.getIntOrElse("kick-after-rate-limited-commands", 0);
@@ -896,6 +921,14 @@ public class VelocityConfiguration implements ProxyConfig {
 
     public boolean isSeamlessServerSwitches() {
       return seamlessServerSwitches;
+    }
+
+    public boolean isTrustedTransfers() {
+      return trustedTransfers;
+    }
+
+    public int getTrustedTransferLifetime() {
+      return trustedTransferLifetime;
     }
 
     public int getCommandRateLimit() {
