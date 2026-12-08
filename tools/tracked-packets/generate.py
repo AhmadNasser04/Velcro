@@ -38,6 +38,7 @@ VERSIONS = [
     ("MINECRAFT_26_1", 775, "26.1.2"),
     ("MINECRAFT_26_2", 776, "26.2"),
     ("MINECRAFT_26_3", 777, "26.3"),
+    ("MINECRAFT_26_4", 778, "26.4"),
 ]
 
 # The clientbound PLAY packets the proxy tracks, in TrackedPackets constructor order,
