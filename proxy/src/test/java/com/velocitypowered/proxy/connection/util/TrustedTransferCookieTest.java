@@ -25,11 +25,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.velocitypowered.api.util.GameProfile;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 
 class TrustedTransferCookieTest {
@@ -40,6 +44,8 @@ class TrustedTransferCookieTest {
   private static final UUID UNIQUE_ID = UUID.fromString("069a79f4-44e9-4726-a5be-fca90e38aaf5");
   private static final String USERNAME = "Notch";
   private static final InetAddress ADDRESS = address(203, 0, 113, 7);
+  private static final InetSocketAddress VIRTUAL_HOST =
+      InetSocketAddress.createUnresolved("play.example.com", 25565);
   private static final GameProfile PROFILE = new GameProfile(UNIQUE_ID, USERNAME, List.of(
       new GameProfile.Property("textures", "a".repeat(600), "b".repeat(684)),
       new GameProfile.Property("unsigned", "value", "")));
@@ -62,9 +68,30 @@ class TrustedTransferCookieTest {
 
   private static byte[] cookie(final List<GameProfile.Property> properties) {
     final byte[] cookie = TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS,
-        new GameProfile(UNIQUE_ID, USERNAME, properties));
+        new GameProfile(UNIQUE_ID, USERNAME, properties), VIRTUAL_HOST);
     assertNotNull(cookie);
     return cookie;
+  }
+
+  private static byte[] versionOneCookie() {
+    final byte[] current = TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS, PROFILE, null);
+    assertNotNull(current);
+    final int virtualHostFlag = 1;
+    final byte[] payload = Arrays.copyOf(current, current.length - 32 - virtualHostFlag);
+    payload[0] = 1;
+    try {
+      final Mac derivation = Mac.getInstance("HmacSHA256");
+      derivation.init(new SecretKeySpec(SECRET, "HmacSHA256"));
+      final Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(
+          derivation.doFinal("velcro:transfer".getBytes(StandardCharsets.UTF_8)), "HmacSHA256"));
+      final byte[] signature = mac.doFinal(payload);
+      final byte[] cookie = Arrays.copyOf(payload, payload.length + signature.length);
+      System.arraycopy(signature, 0, cookie, payload.length, signature.length);
+      return cookie;
+    } catch (GeneralSecurityException e) {
+      throw new AssertionError(e);
+    }
   }
 
   private static TrustedTransferCookie.Accepted accepted(final byte[] cookie) {
@@ -95,9 +122,32 @@ class TrustedTransferCookieTest {
   }
 
   @Test
+  void roundTripKeepsTheVirtualHost() {
+    assertEquals(VIRTUAL_HOST, accepted(cookie()).virtualHost());
+  }
+
+  @Test
+  void roundTripWorksWithoutVirtualHost() {
+    final byte[] cookie = TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS, PROFILE, null);
+    assertNotNull(cookie);
+
+    assertNull(accepted(cookie).virtualHost());
+  }
+
+  @Test
+  void acceptsVersionOneCookieWithoutVirtualHost() {
+    final TrustedTransferCookie.Accepted accepted = accepted(versionOneCookie());
+
+    assertEquals(UNIQUE_ID, accepted.profile().getId());
+    assertEquals(2, accepted.profile().getProperties().size());
+    assertNull(accepted.virtualHost());
+  }
+
+  @Test
   void roundTripWorksOverIpv6() {
     final InetAddress ipv6 = address(0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-    final byte[] cookie = TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ipv6, PROFILE);
+    final byte[] cookie = TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ipv6, PROFILE,
+        VIRTUAL_HOST);
 
     assertInstanceOf(TrustedTransferCookie.Accepted.class,
         TrustedTransferCookie.verify(SECRET, cookie, NOW, USERNAME, UNIQUE_ID, ipv6));
@@ -199,7 +249,7 @@ class TrustedTransferCookieTest {
     final GameProfile oversized = new GameProfile(UNIQUE_ID, USERNAME, List.of(
         new GameProfile.Property("textures", "a".repeat(TrustedTransferCookie.MAX_LENGTH), "")));
 
-    assertNull(TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS, oversized));
+    assertNull(TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS, oversized, VIRTUAL_HOST));
   }
 
   @Test
@@ -214,6 +264,7 @@ class TrustedTransferCookieTest {
     accepted(largest);
     assertNull(TrustedTransferCookie.encode(SECRET, EXPIRES_AT, ADDRESS, new GameProfile(
         UNIQUE_ID, USERNAME, List.of(
-            new GameProfile.Property("textures", "a".repeat(room - lengthPrefixGrowth + 1), "")))));
+            new GameProfile.Property("textures", "a".repeat(room - lengthPrefixGrowth + 1), ""))),
+        VIRTUAL_HOST));
   }
 }

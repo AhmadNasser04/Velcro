@@ -55,6 +55,7 @@ public class LoginInboundConnection implements LoginPhaseConnection, KeyIdentifi
   private volatile Runnable onAllMessagesHandled;
   private volatile boolean loginEventFired;
   private @MonotonicNonNull IdentifiedKey playerKey;
+  private @MonotonicNonNull InetSocketAddress transferredVirtualHost;
 
   LoginInboundConnection(
       InitialInboundConnection delegate) {
@@ -70,12 +71,24 @@ public class LoginInboundConnection implements LoginPhaseConnection, KeyIdentifi
 
   @Override
   public Optional<InetSocketAddress> getVirtualHost() {
-    return delegate.getVirtualHost();
+    return transferredVirtualHost != null
+        ? Optional.of(transferredVirtualHost) : delegate.getVirtualHost();
   }
 
   @Override
   public Optional<String> getRawVirtualHost() {
-    return delegate.getRawVirtualHost();
+    return transferredVirtualHost != null
+        ? Optional.of(transferredVirtualHost.getHostString()) : delegate.getRawVirtualHost();
+  }
+
+  /**
+   * Makes this connection report the host the player first connected with, in place of the host
+   * of this proxy that another proxy transferred them to.
+   *
+   * @param virtualHost the host carried by the trusted transfer cookie
+   */
+  void setTransferredVirtualHost(InetSocketAddress virtualHost) {
+    this.transferredVirtualHost = virtualHost;
   }
 
   @Override

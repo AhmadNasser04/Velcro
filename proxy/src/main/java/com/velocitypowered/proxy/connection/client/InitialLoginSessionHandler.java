@@ -410,6 +410,9 @@ public class InitialLoginSessionHandler implements MinecraftSessionHandler {
       logger.debug("Rejected the trusted transfer cookie of {}: replayed", username);
       return null;
     }
+    if (accepted.virtualHost() != null) {
+      inbound.setTransferredVirtualHost(accepted.virtualHost());
+    }
     return accepted.profile();
   }
 

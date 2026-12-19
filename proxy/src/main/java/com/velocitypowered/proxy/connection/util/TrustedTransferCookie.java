@@ -23,6 +23,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.MessageDigest;
@@ -40,17 +41,21 @@ import org.checkerframework.checker.nullness.qual.Nullable;
  * Cookie a proxy stores on a player right before transferring them to another proxy of the same
  * network. It vouches that the sending proxy authenticated the player, so the receiving proxy can
  * accept the transfer login without asking the session server again, which fails for a client
- * whose access token expired while it stayed online.
+ * whose access token expired while it stayed online. It also carries the host the player first
+ * connected with, which the transfer would otherwise replace with the host of the receiving proxy.
  *
  * <p>Layout: version byte, expiry in epoch millis, 16 byte nonce, remote address, player UUID,
- * username and profile properties, followed by an HMAC-SHA256 over everything before it. The
- * signing key is derived from the forwarding secret, which the proxies of a network share.</p>
+ * username, profile properties and, from version 2 on, the virtual host, followed by an
+ * HMAC-SHA256 over everything before it. The signing key is derived from the forwarding secret,
+ * which the proxies of a network share.</p>
  */
 public final class TrustedTransferCookie {
   public static final Key KEY = Key.key("velcro", "transfer");
   public static final int MAX_LENGTH = 5120;
 
-  private static final byte VERSION = 1;
+  private static final byte VERSION = 2;
+  private static final byte VERSION_WITHOUT_VIRTUAL_HOST = 1;
+  private static final int MAX_HOST_LENGTH = 255;
   private static final String ALGORITHM = "HmacSHA256";
   private static final int SIGNATURE_LENGTH = 32;
   private static final byte[] KEY_LABEL = "velcro:transfer".getBytes(StandardCharsets.UTF_8);
@@ -63,10 +68,12 @@ public final class TrustedTransferCookie {
   /**
    * Encodes and signs a cookie for a player.
    *
+   * @param virtualHost the host the player connected with, if known
    * @return the cookie, or {@code null} if the profile does not fit in {@link #MAX_LENGTH}
    */
   public static byte @Nullable [] encode(final byte[] forwardingSecret, final long expiresAt,
-      final InetAddress address, final GameProfile profile) {
+      final InetAddress address, final GameProfile profile,
+      final @Nullable InetSocketAddress virtualHost) {
     final ByteBuf buf = Unpooled.buffer();
     try {
       buf.writeByte(VERSION);
@@ -76,6 +83,11 @@ public final class TrustedTransferCookie {
       ProtocolUtils.writeUuid(buf, profile.getId());
       ProtocolUtils.writeString(buf, profile.getName());
       ProtocolUtils.writeProperties(buf, profile.getProperties());
+      buf.writeBoolean(virtualHost != null);
+      if (virtualHost != null) {
+        ProtocolUtils.writeString(buf, virtualHost.getHostString());
+        buf.writeShort(virtualHost.getPort());
+      }
       if (buf.readableBytes() + SIGNATURE_LENGTH > MAX_LENGTH) {
         return null;
       }
@@ -108,7 +120,10 @@ public final class TrustedTransferCookie {
 
     final ByteBuf buf = Unpooled.wrappedBuffer(cookie, 0, payloadLength);
     try {
-      if (buf.readByte() != VERSION) {
+      // A proxy still on the build before the virtual host was added sends version 1 during the
+      // roll that introduces version 2.
+      final byte version = buf.readByte();
+      if (version != VERSION && version != VERSION_WITHOUT_VIRTUAL_HOST) {
         return new Rejected("unknown version");
       }
       final long expiresAt = buf.readLong();
@@ -117,6 +132,10 @@ public final class TrustedTransferCookie {
       final UUID cookieUniqueId = ProtocolUtils.readUuid(buf);
       final String cookieUsername = ProtocolUtils.readString(buf, 16);
       final List<GameProfile.Property> properties = ProtocolUtils.readProperties(buf);
+      final InetSocketAddress virtualHost = version == VERSION && buf.readBoolean()
+          ? InetSocketAddress.createUnresolved(
+              ProtocolUtils.readString(buf, MAX_HOST_LENGTH), buf.readUnsignedShort())
+          : null;
 
       if (now >= expiresAt) {
         return new Rejected("expired");
@@ -131,7 +150,7 @@ public final class TrustedTransferCookie {
         return new Rejected("wrong address");
       }
       return new Accepted(new GameProfile(cookieUniqueId, cookieUsername, properties), nonce,
-          expiresAt);
+          expiresAt, virtualHost);
     } catch (RuntimeException e) {
       return new Rejected("malformed");
     } finally {
@@ -161,7 +180,8 @@ public final class TrustedTransferCookie {
   /**
    * A cookie that vouches for the login it arrived with. The nonce still has to be claimed.
    */
-  public record Accepted(GameProfile profile, UUID nonce, long expiresAt) implements Result {
+  public record Accepted(GameProfile profile, UUID nonce, long expiresAt,
+      @Nullable InetSocketAddress virtualHost) implements Result {
   }
 
   /**

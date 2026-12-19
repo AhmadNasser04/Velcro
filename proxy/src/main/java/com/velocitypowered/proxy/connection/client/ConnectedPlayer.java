@@ -1283,7 +1283,7 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
     final long expiresAt = System.currentTimeMillis()
         + TimeUnit.SECONDS.toMillis(configuration.getTrustedTransferLifetime());
     return TrustedTransferCookie.encode(configuration.getForwardingSecret(), expiresAt, address,
-        profile);
+        profile, virtualHost);
   }
 
   @Override

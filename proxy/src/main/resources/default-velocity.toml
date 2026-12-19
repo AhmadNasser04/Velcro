@@ -173,7 +173,9 @@ seamless-server-switches = false
 # Whether proxies of this network vouch for the players they transfer to each other (1.20.5+).
 # A proxy that transfers a player gives the client a signed cookie, and a proxy that receives a
 # transfer login with a valid cookie accepts it without asking Mojang again, so a client whose
-# session expired while it stayed online is not dropped. Every proxy involved needs this enabled,
+# session expired while it stayed online is not dropped. The cookie also carries the host the
+# player first connected with, so the receiving proxy and its backends keep seeing that host
+# and not the one the player was transferred to. Every proxy involved needs this enabled,
 # the same forwarding secret and a synchronized clock, and the receiving proxy needs
 # accepts-transfers. A missing or invalid cookie falls back to the normal login.
 trusted-transfers = false
